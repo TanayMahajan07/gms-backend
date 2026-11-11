@@ -62,9 +62,7 @@ public class MemberService {
         member.setProfilePhoto(trimToNull(request.getProfilePhoto()));
         member.setCreatedBy(user.getId());
         member.setUpdatedBy(user.getId());
-        if (request.getActive() != null) {
-            member.setActive(request.getActive());
-        }
+
         member.setRemarks(trimToNull(request.getRemarks()));
         member.setMemberCode(memberCode);
 
@@ -114,9 +112,7 @@ public class MemberService {
         member.setJoiningDate(request.getJoiningDate());
         member.setProfilePhoto(trimToNull(request.getProfilePhoto()));
         member.setUpdatedBy(user.getId());
-        if (request.getActive() != null) {
-            member.setActive(request.getActive());
-        }
+
         member.setRemarks(trimToNull(request.getRemarks()));
 
         member.setActive(request.getActive() == null || request.getActive());
