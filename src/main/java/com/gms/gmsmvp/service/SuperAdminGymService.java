@@ -1,119 +1,191 @@
 package com.gms.gmsmvp.service;
 
-import com.gms.gmsmvp.dto.CreateGymWithAdminRequest;
-import com.gms.gmsmvp.dto.CreateGymWithAdminResponse;
+import com.gms.gmsmvp.dto.SuperAdminDashboardResponse;
+import com.gms.gmsmvp.dto.SuperAdminGymSummaryResponse;
+import com.gms.gmsmvp.dto.SuperAdminSubscriptionRecordResponse;
 import com.gms.gmsmvp.entity.Gym;
-import com.gms.gmsmvp.entity.GymSettings;
-import com.gms.gmsmvp.entity.Role;
+import com.gms.gmsmvp.entity.GymSubscription;
 import com.gms.gmsmvp.entity.Users;
 import com.gms.gmsmvp.repository.GymRepository;
-import com.gms.gmsmvp.repository.GymSettingsRepository;
-import com.gms.gmsmvp.repository.RoleRepository;
+import com.gms.gmsmvp.repository.GymSubscriptionRepository;
 import com.gms.gmsmvp.repository.UserRepository;
-import com.gms.gmsmvp.security.GmsUserDetails;
-import com.gms.gmsmvp.security.SecurityUtils;
-import com.gms.gmsmvp.exception.DuplicateResourceException;
 import lombok.RequiredArgsConstructor;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.util.StringUtils;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.*;
 
 @Service
 @RequiredArgsConstructor
-@Transactional
 public class SuperAdminGymService {
 
-    private static final String ADMIN_ROLE = "ADMIN";
-
     private final GymRepository gymRepository;
-    private final GymSettingsRepository gymSettingsRepository;
+    private final GymSubscriptionRepository subscriptionRepository;
     private final UserRepository userRepository;
-    private final RoleRepository roleRepository;
-    private final PasswordEncoder passwordEncoder;
 
-    public CreateGymWithAdminResponse createGymWithAdmin(CreateGymWithAdminRequest request) {
-        GmsUserDetails currentUser = SecurityUtils.requireCurrentUser();
-        CreateGymWithAdminRequest.GymDetails gymDetails = request.getGym();
-        CreateGymWithAdminRequest.AdminDetails adminDetails = request.getAdmin();
-
-        String gymCode = gymDetails.getGymCode().trim();
-        if (gymRepository.existsByGymCode(gymCode)) {
-            throw new DuplicateResourceException("Gym code already exists: " + gymCode);
-        }
-        if (userRepository.existsByUsername(adminDetails.getUsername().trim())) {
-            throw new DuplicateResourceException("Username already exists: " + adminDetails.getUsername());
-        }
-        if (userRepository.existsByEmail(adminDetails.getEmail().trim())) {
-            throw new DuplicateResourceException("Email already exists: " + adminDetails.getEmail());
+    @Transactional(readOnly = true)
+    public SuperAdminDashboardResponse getSubscribedGymsOverview() {
+        List<Gym> allGyms = gymRepository.findAll();
+        Map<Long, Gym> gymMap = new HashMap<>();
+        for (Gym gym : allGyms) {
+            gymMap.put(gym.getId(), gym);
         }
 
-        Role adminRole = roleRepository.findByRoleName(ADMIN_ROLE)
-                .orElseThrow(() -> new IllegalStateException("ADMIN role is required in tbl_roles"));
+        List<GymSubscription> allSubs = subscriptionRepository.findByGymIdIsNotNullOrderByCreatedAtDesc();
+        Map<Long, List<GymSubscription>> subsByGym = new HashMap<>();
+        BigDecimal totalRevenue = BigDecimal.ZERO;
+        List<SuperAdminSubscriptionRecordResponse> subRecords = new ArrayList<>();
 
-        Gym gym = new Gym();
-        gym.setGymCode(gymCode);
-        gym.setGymName(gymDetails.getGymName().trim());
-        gym.setAddress(trimToNull(gymDetails.getAddress()));
-        gym.setCity(trimToNull(gymDetails.getCity()));
-        gym.setState(trimToNull(gymDetails.getState()));
-        gym.setPhone(trimToNull(gymDetails.getPhone()));
-        gym.setEmail(trimToNull(gymDetails.getEmail()));
-        gym.setCurrency(StringUtils.hasText(gymDetails.getCurrency()) ? gymDetails.getCurrency().trim() : "INR");
-        gym.setDateFormat(StringUtils.hasText(gymDetails.getDateFormat()) ? gymDetails.getDateFormat().trim() : "dd-MM-yyyy");
-        gym.setStatus("ACTIVE");
-        gym.setCreatedBy(currentUser.getId());
-        gym.setUpdatedBy(currentUser.getId());
-        Gym savedGym = gymRepository.save(gym);
+        for (GymSubscription s : allSubs) {
+            subsByGym.computeIfAbsent(s.getGymId(), k -> new ArrayList<>()).add(s);
+            if (s.getAmountPaid() != null) {
+                totalRevenue = totalRevenue.add(s.getAmountPaid());
+            }
+            Gym gym = gymMap.get(s.getGymId());
+            subRecords.add(new SuperAdminSubscriptionRecordResponse(
+                    s.getId(),
+                    s.getGymId(),
+                    gym != null ? gym.getGymCode() : null,
+                    gym != null ? gym.getGymName() : "Unknown Gym",
+                    s.getPlan().getPlanCode(),
+                    s.getPlan().getPlanName(),
+                    s.getPlan().getDurationMonths(),
+                    s.getAmountPaid(),
+                    s.getPaymentMethod(),
+                    s.getPaymentReference(),
+                    Boolean.TRUE.equals(s.getBypass()),
+                    s.getStartDate(),
+                    s.getEndDate(),
+                    computeRecordStatus(s),
+                    s.getCreatedAt()
+            ));
+        }
 
-        GymSettings settings = new GymSettings();
-        settings.setGymId(savedGym.getId());
-        settings.setGymName(savedGym.getGymName());
-        settings.setAddress(savedGym.getAddress());
-        settings.setPhone(savedGym.getPhone());
-        settings.setEmail(savedGym.getEmail());
-        settings.setCurrency(savedGym.getCurrency());
-        settings.setDateFormat(savedGym.getDateFormat());
-        settings.setExpiryAlertThresholds("3,7,15,30");
-        settings.setReceiptPrefix("RCPT");
-        settings.setUpdatedBy(currentUser.getId());
-        gymSettingsRepository.save(settings);
+        long activeGyms = 0;
+        long expiringSoonGyms = 0;
+        long gracePeriodGyms = 0;
+        long expiredGyms = 0;
+        List<SuperAdminGymSummaryResponse> gymSummaries = new ArrayList<>();
 
-        Users admin = new Users();
-        admin.setUsername(adminDetails.getUsername().trim());
-        admin.setEmail(adminDetails.getEmail().trim());
-        admin.setPasswordHash(passwordEncoder.encode(adminDetails.getPassword()));
-        admin.setFirstName(adminDetails.getFirstName().trim());
-        admin.setLastName(trimToNull(adminDetails.getLastName()));
-        admin.setMobile(trimToNull(adminDetails.getMobile()));
-        admin.setRole(adminRole);
-        admin.setGymId(savedGym.getId());
-        admin.setActive(true);
-        admin.setCreatedBy(currentUser.getId());
-        admin.setUpdatedBy(currentUser.getId());
-        Users savedAdmin = userRepository.save(admin);
+        LocalDate today = LocalDate.now();
+        for (Gym gym : allGyms) {
+            List<GymSubscription> gymSubs = subsByGym.getOrDefault(gym.getId(), List.of());
+            Optional<GymSubscription> latestOpt = gymSubs.stream()
+                    .filter(s -> s.getEndDate() != null)
+                    .max(Comparator.comparing(GymSubscription::getEndDate));
 
-        String fullName = savedAdmin.getLastName() == null || savedAdmin.getLastName().isBlank()
-                ? savedAdmin.getFirstName()
-                : savedAdmin.getFirstName() + " " + savedAdmin.getLastName();
+            BigDecimal gymTotalPaid = gymSubs.stream()
+                    .map(s -> s.getAmountPaid() == null ? BigDecimal.ZERO : s.getAmountPaid())
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        return new CreateGymWithAdminResponse(
-                savedGym.getId(),
-                savedGym.getGymCode(),
-                savedGym.getGymName(),
-                savedGym.getStatus(),
-                savedAdmin.getId(),
-                savedAdmin.getUsername(),
-                savedAdmin.getEmail(),
-                fullName,
-                savedAdmin.getRole().getRoleName()
+            Optional<Users> adminOpt = userRepository.findByGymIdAndRole_RoleName(gym.getId(), "ADMIN");
+            String adminUsername = adminOpt.map(Users::getUsername).orElse(null);
+            String adminEmail = adminOpt.map(Users::getEmail).orElse(null);
+            String adminMobile = adminOpt.map(Users::getMobile).orElse(null);
+            String adminFullName = adminOpt.map(u ->
+                    u.getLastName() == null || u.getLastName().isBlank()
+                            ? u.getFirstName() : u.getFirstName() + " " + u.getLastName()
+            ).orElse(null);
+
+            String subStatus = "NONE";
+            Long daysLeft = null;
+            String latestPlanName = null;
+            BigDecimal latestAmountPaid = BigDecimal.ZERO;
+            String paymentMethod = null;
+            Boolean bypass = false;
+            LocalDate startDate = null;
+            LocalDate endDate = null;
+
+            if (latestOpt.isPresent()) {
+                GymSubscription latest = latestOpt.get();
+                latestPlanName = latest.getPlan().getPlanName();
+                latestAmountPaid = latest.getAmountPaid();
+                paymentMethod = latest.getPaymentMethod();
+                bypass = Boolean.TRUE.equals(latest.getBypass());
+                startDate = latest.getStartDate();
+                endDate = latest.getEndDate();
+                daysLeft = ChronoUnit.DAYS.between(today, endDate);
+                if (daysLeft >= 0) {
+                    if (daysLeft <= SubscriptionService.EXPIRING_SOON_DAYS) {
+                        subStatus = "EXPIRING_SOON";
+                        expiringSoonGyms++;
+                    } else {
+                        subStatus = "ACTIVE";
+                        activeGyms++;
+                    }
+                } else {
+                    long past = Math.abs(daysLeft);
+                    if (past <= SubscriptionService.GRACE_PERIOD_DAYS) {
+                        subStatus = "GRACE_PERIOD";
+                        gracePeriodGyms++;
+                    } else {
+                        subStatus = "EXPIRED";
+                        expiredGyms++;
+                    }
+                }
+            }
+
+            gymSummaries.add(new SuperAdminGymSummaryResponse(
+                    gym.getId(),
+                    gym.getGymCode(),
+                    gym.getGymName(),
+                    gym.getCity(),
+                    gym.getState(),
+                    gym.getPhone(),
+                    gym.getEmail(),
+                    gym.getStatus(),
+                    adminUsername,
+                    adminFullName,
+                    adminEmail,
+                    adminMobile,
+                    latestPlanName,
+                    latestAmountPaid,
+                    gymTotalPaid,
+                    (long) gymSubs.size(),
+                    paymentMethod,
+                    bypass,
+                    startDate,
+                    endDate,
+                    daysLeft,
+                    subStatus
+            ));
+        }
+
+        gymSummaries.sort(Comparator.comparing(SuperAdminGymSummaryResponse::getGymId).reversed());
+
+        return new SuperAdminDashboardResponse(
+                allGyms.size(),
+                activeGyms,
+                expiringSoonGyms,
+                gracePeriodGyms,
+                expiredGyms,
+                allSubs.size(),
+                totalRevenue,
+                gymSummaries,
+                subRecords
         );
     }
 
-    private String trimToNull(String value) {
-        if (!StringUtils.hasText(value)) {
-            return null;
+    @Transactional
+    public Gym updateGymStatus(Long gymId, String rawStatus) {
+        String status = rawStatus == null ? "" : rawStatus.trim().toUpperCase(Locale.ROOT);
+        if (!"ACTIVE".equals(status) && !"INACTIVE".equals(status)) {
+            throw new IllegalArgumentException("Status must be ACTIVE or INACTIVE");
         }
-        return value.trim();
+        Gym gym = gymRepository.findById(gymId)
+                .orElseThrow(() -> new com.gms.gmsmvp.exception.ResourceNotFoundException("Gym not found: " + gymId));
+        gym.setStatus(status);
+        return gymRepository.save(gym);
+    }
+
+    private String computeRecordStatus(GymSubscription s) {
+        if ("EXPIRED".equalsIgnoreCase(s.getStatus())) return "EXPIRED";
+        if (s.getEndDate() == null) return s.getStatus();
+        long daysLeft = ChronoUnit.DAYS.between(LocalDate.now(), s.getEndDate());
+        if (daysLeft >= 0) return daysLeft <= SubscriptionService.EXPIRING_SOON_DAYS ? "EXPIRING_SOON" : "ACTIVE";
+        return Math.abs(daysLeft) <= SubscriptionService.GRACE_PERIOD_DAYS ? "GRACE_PERIOD" : "EXPIRED";
     }
 }

@@ -7,7 +7,9 @@ import com.gms.gmsmvp.dto.SignupResponse;
 import com.gms.gmsmvp.entity.Role;
 import com.gms.gmsmvp.entity.Users;
 import com.gms.gmsmvp.repository.RoleRepository;
+import com.gms.gmsmvp.repository.GymRepository;
 import com.gms.gmsmvp.repository.UserRepository;
+import org.springframework.security.access.AccessDeniedException;
 import com.gms.gmsmvp.security.GmsUserDetails;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -27,6 +29,7 @@ public class AuthService {
     private final AuthenticationManager authenticationManager;
     private final JwtService jwtService;
     private final UserRepository userRepository;
+    private final GymRepository gymRepository;
     private final RoleRepository roleRepository;
     private final PasswordEncoder passwordEncoder;
 
@@ -47,6 +50,14 @@ public class AuthService {
                 .findByUsername(principal.getUsername())
                 .orElseThrow(() ->
                         new RuntimeException("Users not found"));
+
+        if (!"SUPER_ADMIN".equalsIgnoreCase(principal.getRoleName()) && principal.getGymId() != null) {
+            gymRepository.findById(principal.getGymId()).ifPresent(gym -> {
+                if (!"ACTIVE".equalsIgnoreCase(gym.getStatus())) {
+                    throw new AccessDeniedException("Your gym account has been deactivated by the administrator. Please contact support.");
+                }
+            });
+        }
 
         users.setLastLoginAt(LocalDateTime.now());
 

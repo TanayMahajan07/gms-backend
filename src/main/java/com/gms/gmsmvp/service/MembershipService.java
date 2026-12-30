@@ -3,6 +3,7 @@ package com.gms.gmsmvp.service;
 import com.gms.gmsmvp.dto.MembershipCreateRequest;
 import com.gms.gmsmvp.dto.MembershipRenewRequest;
 import com.gms.gmsmvp.dto.MembershipResponse;
+import com.gms.gmsmvp.dto.MembershipSummaryResponse;
 import com.gms.gmsmvp.entity.Member;
 import com.gms.gmsmvp.entity.Membership;
 import com.gms.gmsmvp.entity.MembershipPlan;
@@ -28,7 +29,9 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -168,13 +171,29 @@ public class MembershipService {
     }
 
     @Transactional(readOnly = true)
-    public Page<MembershipResponse> search(String search, String status, Pageable pageable) {
-        Long gymId = requireGymId(SecurityUtils.requireCurrentUser());
-        String normalized = StringUtils.hasText(search) ? search.trim() : null;
-        String statusFilter = StringUtils.hasText(status) ? status.trim().toUpperCase() : null;
+    public Page<MembershipSummaryResponse> search(
+            String search,
+            String status,
+            Pageable pageable) {
 
-        return membershipRepository.search(gymId, normalized, statusFilter, pageable)
-                .map(this::toResponse);
+        Long gymId = requireGymId(SecurityUtils.requireCurrentUser());
+
+        String normalized = StringUtils.hasText(search)
+                ? search.trim()
+                : null;
+
+        String statusFilter = StringUtils.hasText(status)
+                ? status.trim().toUpperCase()
+                : null;
+
+        return membershipRepository
+                .searchGroupedByMember(
+                        gymId,
+                        normalized,
+                        statusFilter,
+                        pageable
+                )
+                .map(MembershipSummaryResponse::from);
     }
 
     @Transactional(readOnly = true)
@@ -216,5 +235,15 @@ public class MembershipService {
             throw new AccessDeniedException("No gym is linked to this account");
         }
         return user.getGymId();
+    }
+
+    public List<MembershipResponse> getByMemberId(Long memberId) {
+        Long gymId = requireGymId(SecurityUtils.requireCurrentUser());
+
+
+        List<Membership> memberships = membershipRepository.findByMemberIdAndGymId(memberId, gymId)
+                .orElseThrow(() -> new ResourceNotFoundException("Membership not found for member: " + memberId));
+
+        return memberships.stream().map(this::toResponse).collect(Collectors.toList());
     }
 }

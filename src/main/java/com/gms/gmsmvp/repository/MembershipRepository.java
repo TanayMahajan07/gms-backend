@@ -11,6 +11,8 @@ import org.springframework.data.repository.query.Param;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
 
 public interface MembershipRepository extends JpaRepository<Membership, Long> {
 
@@ -20,25 +22,87 @@ public interface MembershipRepository extends JpaRepository<Membership, Long> {
 
     long countByGymIdAndMembershipStatus(Long gymId, String membershipStatus);
 
-    @Query("""
-            select m from Membership m
-            join Member mem on mem.id = m.memberId
-            join MembershipPlan p on p.id = m.planId
-            where m.gymId = :gymId
-              and (:status is null or m.membershipStatus = :status)
-              and (
-                    :search is null
-                    or lower(m.membershipCode) like lower(concat('%', :search, '%'))
-                    or lower(mem.memberCode) like lower(concat('%', :search, '%'))
-                    or lower(mem.firstName) like lower(concat('%', :search, '%'))
-                    or lower(mem.lastName) like lower(concat('%', :search, '%'))
-                    or lower(p.planName) like lower(concat('%', :search, '%'))
-              )
-            """)
-    Page<Membership> search(@Param("gymId") Long gymId,
-                            @Param("search") String search,
-                            @Param("status") String status,
-                            Pageable pageable);
+    @Query(value = """
+        WITH ranked_memberships AS (
+            SELECT
+                m.*,
+                COUNT(*) OVER (
+                    PARTITION BY m.member_id
+                ) AS total_memberships,
+                ROW_NUMBER() OVER (
+                    PARTITION BY m.member_id
+                    ORDER BY
+                        m.start_date DESC,
+                        m.created_at DESC,
+                        m.id DESC
+                ) AS rn
+            FROM tbl_memberships m
+            WHERE m.gym_id = :gymId
+        )
+        SELECT
+            m.id AS membershipId,
+            m.membership_code AS membershipCode,
+            m.member_id AS memberId,
+            m.plan_id AS planId,
+            m.start_date AS startDate,
+            m.end_date AS endDate,
+            m.amount AS amount,
+            m.membership_status AS membershipStatus,
+            m.total_memberships AS totalMemberships,
+            mem.member_code AS memberCode,
+            CONCAT(mem.first_name, ' ', mem.last_name) AS memberName,
+            p.plan_name AS planName
+        FROM ranked_memberships m
+        JOIN tbl_members mem ON mem.id = m.member_id
+        JOIN tbl_membership_plans p ON p.id = m.plan_id
+        WHERE m.rn = 1
+          AND (:status IS NULL OR m.membership_status = :status)
+          AND (
+                :search IS NULL
+                OR LOWER(m.membership_code) LIKE LOWER(CONCAT('%', :search, '%'))
+                OR LOWER(mem.member_code) LIKE LOWER(CONCAT('%', :search, '%'))
+                OR LOWER(mem.first_name) LIKE LOWER(CONCAT('%', :search, '%'))
+                OR LOWER(mem.last_name) LIKE LOWER(CONCAT('%', :search, '%'))
+                OR LOWER(p.plan_name) LIKE LOWER(CONCAT('%', :search, '%'))
+          )
+        ORDER BY m.start_date DESC
+        """,
+            countQuery = """
+        WITH ranked_memberships AS (
+            SELECT
+                m.*,
+                ROW_NUMBER() OVER (
+                    PARTITION BY m.member_id
+                    ORDER BY
+                        m.start_date DESC,
+                        m.created_at DESC,
+                        m.id DESC
+                ) AS rn
+            FROM tbl_memberships m
+            WHERE m.gym_id = :gymId
+        )
+        SELECT COUNT(*)
+        FROM ranked_memberships m
+        JOIN tbl_members mem ON mem.id = m.member_id
+        JOIN tbl_membership_plans p ON p.id = m.plan_id
+        WHERE m.rn = 1
+          AND (:status IS NULL OR m.membership_status = :status)
+          AND (
+                :search IS NULL
+                OR LOWER(m.membership_code) LIKE LOWER(CONCAT('%', :search, '%'))
+                OR LOWER(mem.member_code) LIKE LOWER(CONCAT('%', :search, '%'))
+                OR LOWER(mem.first_name) LIKE LOWER(CONCAT('%', :search, '%'))
+                OR LOWER(mem.last_name) LIKE LOWER(CONCAT('%', :search, '%'))
+                OR LOWER(p.plan_name) LIKE LOWER(CONCAT('%', :search, '%'))
+          )
+        """,
+            nativeQuery = true)
+    Page<MembershipSummaryProjection> searchGroupedByMember(
+            @Param("gymId") Long gymId,
+            @Param("search") String search,
+            @Param("status") String status,
+            Pageable pageable
+    );
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
@@ -143,4 +207,6 @@ public interface MembershipRepository extends JpaRepository<Membership, Long> {
             order by m.id desc
             """)
     List<Membership> findOutstanding(@Param("gymId") Long gymId, Pageable pageable);
+
+    Optional<List<Membership>> findByMemberIdAndGymId(Long memberId, Long gymId);
 }
